@@ -1,0 +1,54 @@
+from db.database import Database
+from models.entities import Book as PlyakoBook
+
+try:
+    from scibook.models import Book as PizanovBook, Status
+except ImportError:
+    PizanovBook = None
+    Status = None
+
+class SQLiteRepository:
+    def __init__(self, path: str):
+        self.db = Database(str(path))
+
+    def initialize(self, csv_path: str):
+        pass
+
+    def _to_pizanov(self, b: PlyakoBook) -> "PizanovBook":
+        if not b or not PizanovBook:
+            return None
+        status_map = {
+            "не начата": Status.NOT_STARTED if Status else "Не начато",
+            "в процессе": Status.READING if Status else "Изучается",
+            "изучена": Status.COMPLETED if Status else "Изучено"
+        }
+        return PizanovBook(
+            id=b.id, title=b.title, author=b.author,
+            discipline=b.discipline,
+            status=status_map.get(b.status, Status.NOT_STARTED if Status else "Не начато"),
+            progress=b.progress
+        )
+
+    def list_books(self) -> list["PizanovBook"]:
+        books = self.db.get_books()
+        return [self._to_pizanov(b) for b in books]
+
+    def get_book(self, book_id: int) -> "PizanovBook":
+        b = self.db.get_book(book_id)
+        if not b:
+            raise KeyError(f"Книга {book_id} не найдена")
+        return self._to_pizanov(b)
+
+    def update_reading(self, book_id: int, status: "Status", progress: int) -> None:
+        status_map = {
+            Status.NOT_STARTED if Status else "Не начато": "не начата",
+            Status.READING if Status else "Изучается": "в процессе",
+            Status.COMPLETED if Status else "Изучено": "изучена"
+        }
+        rus_status = status_map.get(status, "не начата")
+        b = self.db.get_book(book_id)
+        if not b:
+            raise KeyError(f"Книга {book_id} не найдена")
+        b.status = rus_status
+        b.progress = progress
+        self.db.update_book(b)

@@ -1,0 +1,179 @@
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Optional
+
+from models.entities import Book, Collection, Note, STATUSES
+
+
+class Database:
+    def __init__(self, path: str = "scibook.db"):
+        self.path = path
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON")
+        self._lock = threading.RLock()
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        schema_path = Path(__file__).with_name("schema.sql")
+        schema = schema_path.read_text(encoding="utf-8")
+        with self._lock:
+            self.conn.executescript(schema)
+            self.conn.commit()
+
+    def _validate_status(self, status: str) -> None:
+        if status not in STATUSES:
+            raise ValueError(f"Недопустимый статус: {status!r}")
+
+    # ==================== КНИГИ ====================
+    def add_book(self, book: Book) -> int:
+        with self._lock:
+            cur = self.conn.execute(
+                "INSERT INTO books(title, author, discipline, year, status, progress) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (book.title, book.author, book.discipline,
+                 book.year, book.status, book.progress),
+            )
+            book_id = cur.lastrowid
+            for cid in book.collections:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO book_collection"
+                    "(book_id, collection_id) VALUES (?, ?)",
+                    (book_id, cid),
+                )
+            self.conn.commit()
+            return book_id
+
+    def update_book(self, book: Book) -> None:
+        if book.id is None:
+            raise ValueError("Нельзя обновить книгу без id")
+        self._validate_status(book.status)
+        with self._lock:
+            with self.conn:
+                cur = self.conn.execute(
+                    "UPDATE books SET title=?, author=?, discipline=?, year=?, status=?, progress=? WHERE id=?",
+                    (book.title, book.author, book.discipline, book.year, book.status, book.progress, book.id),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"Книга с id={book.id} не найдена")
+                self.conn.execute("DELETE FROM book_collection WHERE book_id=?", (book.id,))
+                for collection_id in book.collections:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO book_collection (book_id, collection_id) VALUES (?, ?)",
+                        (book.id, collection_id),
+                    )
+
+    def delete_book(self, book_id: int) -> None:
+        with self._lock:
+            with self.conn:
+                self.conn.execute("DELETE FROM books WHERE id=?", (book_id,))
+
+    def get_book(self, book_id: int) -> Optional[Book]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM books WHERE id=?", (book_id,)).fetchone()
+            return self._row_to_book(row) if row is not None else None
+
+    def get_books(self) -> list[Book]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM books ORDER BY id").fetchall()
+            return [self._row_to_book(row) for row in rows]
+
+    def _row_to_book(self, row: sqlite3.Row) -> Book:
+        colls = [r["collection_id"] for r in self.conn.execute(
+            "SELECT collection_id FROM book_collection WHERE book_id=? "
+            "ORDER BY collection_id", (row["id"],))]
+        return Book(
+            id=row["id"], title=row["title"], author=row["author"],
+            discipline=row["discipline"], year=row["year"],
+            status=row["status"], progress=row["progress"],
+            collections=colls,
+        )
+
+    # ==================== КОЛЛЕКЦИИ ====================
+    def add_collection(self, name: str, description: str = "") -> int:
+        with self._lock:
+            with self.conn:
+                cur = self.conn.execute(
+                    "INSERT INTO collections(name, description) VALUES (?, ?)",
+                    (name, description),
+                )
+                return cur.lastrowid
+
+    def get_collection(self, collection_id: int) -> Optional[Collection]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM collections WHERE id=?", (collection_id,)).fetchone()
+            if row is None:
+                return None
+            return Collection(id=row["id"], name=row["name"], description=row["description"])
+
+    def get_collections(self) -> list[Collection]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM collections ORDER BY name").fetchall()
+            return [Collection(id=row["id"], name=row["name"], description=row["description"]) for row in rows]
+
+    def delete_collection(self, collection_id: int) -> None:
+        with self._lock:
+            with self.conn:
+                self.conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
+
+    def add_to_collection(self, book_id: int, collection_id: int) -> None:
+        with self._lock:
+            with self.conn:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO book_collection (book_id, collection_id) VALUES (?, ?)",
+                    (book_id, collection_id),
+                )
+
+    def remove_from_collection(self, book_id: int, collection_id: int) -> None:
+        with self._lock:
+            with self.conn:
+                self.conn.execute(
+                    "DELETE FROM book_collection WHERE book_id=? AND collection_id=?",
+                    (book_id, collection_id),
+                )
+
+    def get_books_in_collection(self, collection_id: int) -> list[Book]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT DISTINCT books.* FROM books JOIN book_collection ON books.id = book_collection.book_id WHERE book_collection.collection_id=? ORDER BY books.id",
+                (collection_id,),
+            ).fetchall()
+            return [self._row_to_book(row) for row in rows]
+
+    # ==================== ЗАМЕТКИ ====================
+    def add_note(self, book_id: int, text: str) -> int:
+        if not text.strip():
+            raise ValueError("Текст заметки не может быть пустым")
+        with self._lock:
+            with self.conn:
+                cur = self.conn.execute("INSERT INTO notes(book_id, text) VALUES (?, ?)", (book_id, text))
+                return cur.lastrowid
+
+    def get_notes(self, book_id: int) -> list[Note]:
+        with self._lock:
+            rows = self.conn.execute("SELECT * FROM notes WHERE book_id=? ORDER BY id", (book_id,)).fetchall()
+            return [Note(id=row["id"], book_id=row["book_id"], text=row["text"], created_at=row["created_at"]) for row in rows]
+
+    def delete_note(self, note_id: int) -> None:
+        with self._lock:
+            with self.conn:
+                self.conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
+
+    # ==================== СТАТУС ====================
+    def set_status(self, book_id: int, status: str) -> None:
+        self._validate_status(status)
+        progress_map = {"не начата": 0, "в процессе": 50, "изучена": 100}
+        progress = progress_map.get(status, 0)
+        with self._lock:
+            with self.conn:
+                cur = self.conn.execute(
+                    "UPDATE books SET status=?, progress=? WHERE id=?",
+                    (status, progress, book_id),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError(f"Книга с id={book_id} не найдена")
+
+    def close(self) -> None:
+        with self._lock:
+            self.conn.close()

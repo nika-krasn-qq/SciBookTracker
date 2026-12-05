@@ -1,0 +1,34 @@
+from dataclasses import dataclass, field
+from typing import Optional
+
+STATUSES: list[str] = ["не начата", "в процессе", "изучена"]
+
+@dataclass
+class Book:
+    id: Optional[int] = None
+    title: str = ""
+    author: str = ""
+    discipline: str = ""
+    year: Optional[int] = None
+    status: str = "не начата"
+    progress: int = 0
+    collections: list[int] = field(default_factory=list)
+
+    def __post_init__(self):
+        if self.status not in STATUSES:
+            raise ValueError(f"Недопустимый статус: {self.status!r}")
+        if not (0 <= self.progress <= 100):
+            raise ValueError("Прогресс должен быть от 0 до 100")
+
+@dataclass
+class Collection:
+    id: Optional[int] = None
+    name: str = ""
+    description: str = ""
+
+@dataclass
+class Note:
+    id: Optional[int] = None
+    book_id: int = 0
+    text: str = ""
+    created_at: str = ""
