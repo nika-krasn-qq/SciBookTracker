@@ -1,7 +1,6 @@
 import sqlite3
 import threading
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Optional
 
 # ============================================================
@@ -9,7 +8,6 @@ from typing import Optional
 # ============================================================
 
 STATUSES: list[str] = ["не начата", "в процессе", "изучена"]
-
 
 @dataclass
 class Book:
@@ -28,13 +26,11 @@ class Book:
         if not (0 <= self.progress <= 100):
             raise ValueError("Прогресс должен быть от 0 до 100")
 
-
 @dataclass
 class Collection:
     id: Optional[int] = None
     name: str = ""
     description: str = ""
-
 
 @dataclass
 class Note:
@@ -43,10 +39,8 @@ class Note:
     text: str = ""
     created_at: str = ""
 
-
 # ============================================================
-# 2. СХЕМА БАЗЫ (бывший db/schema.sql — встроена строкой,
-#    чтобы не нужен был отдельный файл рядом)
+# 2. СХЕМА БАЗЫ ДАННЫХ (бывший schema.sql)
 # ============================================================
 
 SCHEMA = """
@@ -91,9 +85,8 @@ CREATE INDEX IF NOT EXISTS idx_notes_book       ON notes(book_id);
 CREATE INDEX IF NOT EXISTS idx_bc_collection    ON book_collection(collection_id);
 """
 
-
 # ============================================================
-# 3. СЛОЙ БАЗЫ ДАННЫХ (бывший db/database.py)
+# 3. СЛОЙ БАЗЫ ДАННЫХ (Класс Database)
 # ============================================================
 
 class Database:
@@ -102,7 +95,7 @@ class Database:
         self.conn = sqlite3.connect(path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
-        self._lock = threading.RLock()
+        self._lock = threading.RLock()  # Блокировка для потокобезопасности
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -116,27 +109,36 @@ class Database:
 
     # ==================== КНИГИ ====================
     def add_book(self, book: Book) -> int:
+        self._validate_status(book.status)
+        if not book.title.strip():
+            raise ValueError("Название книги не может быть пустым")
+        if not (0 <= book.progress <= 100):
+            raise ValueError("Прогресс должен быть от 0 до 100")
+
         with self._lock:
-            cur = self.conn.execute(
-                "INSERT INTO books(title, author, discipline, year, status, progress) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (book.title, book.author, book.discipline,
-                 book.year, book.status, book.progress),
-            )
-            book_id = cur.lastrowid
-            for cid in book.collections:
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO book_collection"
-                    "(book_id, collection_id) VALUES (?, ?)",
-                    (book_id, cid),
+            with self.conn:
+                cur = self.conn.execute(
+                    "INSERT INTO books(title, author, discipline, year, status, progress) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (book.title, book.author, book.discipline, book.year, book.status, book.progress),
                 )
-            self.conn.commit()
-            return book_id
+                book_id = cur.lastrowid
+                for cid in book.collections:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO book_collection (book_id, collection_id) VALUES (?, ?)",
+                        (book_id, cid),
+                    )
+                return book_id
 
     def update_book(self, book: Book) -> None:
         if book.id is None:
             raise ValueError("Нельзя обновить книгу без id")
         self._validate_status(book.status)
+        if not book.title.strip():
+            raise ValueError("Название книги не может быть пустым")
+        if not (0 <= book.progress <= 100):
+            raise ValueError("Прогресс должен быть от 0 до 100")
+
         with self._lock:
             with self.conn:
                 cur = self.conn.execute(
@@ -144,12 +146,13 @@ class Database:
                     (book.title, book.author, book.discipline, book.year, book.status, book.progress, book.id),
                 )
                 if cur.rowcount == 0:
-                    raise ValueError(f"Книга с id={book.id} не найдена")
+                    raise ValueError("Книга не найдена")
+                
                 self.conn.execute("DELETE FROM book_collection WHERE book_id=?", (book.id,))
-                for collection_id in book.collections:
+                for cid in book.collections:
                     self.conn.execute(
                         "INSERT OR IGNORE INTO book_collection (book_id, collection_id) VALUES (?, ?)",
-                        (book.id, collection_id),
+                        (book.id, cid),
                     )
 
     def delete_book(self, book_id: int) -> None:
@@ -169,8 +172,7 @@ class Database:
 
     def _row_to_book(self, row: sqlite3.Row) -> Book:
         colls = [r["collection_id"] for r in self.conn.execute(
-            "SELECT collection_id FROM book_collection WHERE book_id=? "
-            "ORDER BY collection_id", (row["id"],))]
+            "SELECT collection_id FROM book_collection WHERE book_id=? ORDER BY collection_id", (row["id"],))]
         return Book(
             id=row["id"], title=row["title"], author=row["author"],
             discipline=row["discipline"], year=row["year"],
@@ -180,6 +182,8 @@ class Database:
 
     # ==================== КОЛЛЕКЦИИ ====================
     def add_collection(self, name: str, description: str = "") -> int:
+        if not name.strip():
+            raise ValueError("Название коллекции не может быть пустым")
         with self._lock:
             with self.conn:
                 cur = self.conn.execute(
@@ -198,11 +202,35 @@ class Database:
     def get_collections(self) -> list[Collection]:
         with self._lock:
             rows = self.conn.execute("SELECT * FROM collections ORDER BY id").fetchall()
-            return [Collection(id=r["id"], name=r["name"], description=r["description"])
-                    for r in rows]
+            return [Collection(id=r["id"], name=r["name"], description=r["description"]) for r in rows]
+
+    def update_collection(self, collection: Collection) -> None:
+        if collection.id is None:
+            raise ValueError("Нет id коллекции")
+        if not collection.name.strip():
+            raise ValueError("Название коллекции не может быть пустым")
+        with self._lock:
+            with self.conn:
+                cur = self.conn.execute(
+                    "UPDATE collections SET name=?, description=? WHERE id=?",
+                    (collection.name, collection.description, collection.id),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError("Коллекция не найдена")
+
+    # --- ДОБАВЛЕНО ПО ТЗ ОТ НИКИ ---
+    def delete_collection(self, collection_id: int) -> None:
+        with self._lock:
+            with self.conn:
+                self.conn.execute(
+                    "DELETE FROM collections WHERE id=?",
+                    (collection_id,),
+                )
 
     # ==================== ЗАМЕТКИ ====================
     def add_note(self, book_id: int, text: str) -> int:
+        if not text.strip():
+            raise ValueError("Текст заметки не может быть пустым")
         with self._lock:
             with self.conn:
                 cur = self.conn.execute(
@@ -213,24 +241,33 @@ class Database:
 
     def get_notes(self, book_id: int) -> list[Note]:
         with self._lock:
-            rows = self.conn.execute(
-                "SELECT * FROM notes WHERE book_id=? ORDER BY id", (book_id,)
-            ).fetchall()
-            return [Note(id=r["id"], book_id=r["book_id"], text=r["text"],
-                         created_at=r["created_at"]) for r in rows]
+            rows = self.conn.execute("SELECT * FROM notes WHERE book_id=? ORDER BY id", (book_id,)).fetchall()
+            return [Note(id=r["id"], book_id=r["book_id"], text=r["text"], created_at=r["created_at"]) for r in rows]
+
+    def update_note(self, note_id: int, text: str) -> None:
+        if not text.strip():
+            raise ValueError("Текст заметки не может быть пустым")
+        with self._lock:
+            with self.conn:
+                cur = self.conn.execute(
+                    "UPDATE notes SET text=? WHERE id=?",
+                    (text, note_id),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError("Заметка не найдена")
 
     def delete_note(self, note_id: int) -> None:
         with self._lock:
             with self.conn:
                 self.conn.execute("DELETE FROM notes WHERE id=?", (note_id,))
 
+    # ==================== СЛУЖЕБНОЕ ====================
     def close(self) -> None:
         with self._lock:
             self.conn.close()
 
-
 # ============================================================
-# 4. РЕПОЗИТОРИЙ (бывший db/repository.py)
+# 4. РЕПОЗИТОРИЙ (АДАПТЕР ДЛЯ ЯРОМИРА)
 # ============================================================
 
 class SQLiteRepository:
@@ -259,17 +296,38 @@ class SQLiteRepository:
 
 
 # ============================================================
-# 5. ТОЧКА ВХОДА (бывший main.py)
+# 5. ТЕСТИРОВАНИЕ (Проверка из инструкции Ники)
 # ============================================================
 
-def main():
-    db = Database("test.db")
-    print("DB connected!")
-    b = Book(title="Test Book", author="Plyako")
-    db.add_book(b)
-    print("Book added!")
-    db.close()
-
-
 if __name__ == "__main__":
-    main()
+    # Этот блок сработает, если запустить файл напрямую (python database.py)
+    db = Database("test.db")
+    
+    # Добавляем книгу
+    book = Book(title="Основы программирования", author="Иванов", discipline="Программирование", year=2024)
+    book_id = db.add_book(book)
+    print("Книга добавлена, ID:", book_id)
+
+    # Создаём коллекцию
+    collection_id = db.add_collection("Программирование", "Учебная литература")
+    print("Коллекция добавлена, ID:", collection_id)
+
+    # Добавляем заметку
+    note_id = db.add_note(book_id, "Прочитать первую главу")
+    print("Заметка добавлена, ID:", note_id)
+
+    # Проверяем заметки
+    notes = db.get_notes(book_id)
+    for note in notes:
+        print("Текст заметки:", note.text)
+
+    # Изменяем книгу
+    book = db.get_book(book_id)
+    book.status = "в процессе"
+    book.progress = 30
+    db.update_book(book)
+    
+    print("Новый статус:", db.get_book(book_id).status, "| Прогресс:", db.get_book(book_id).progress)
+    print("Проверка завершена успешно!")
+    
+    db.close()
