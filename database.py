@@ -218,6 +218,7 @@ class Database:
                 if cur.rowcount == 0:
                     raise ValueError("Коллекция не найдена")
 
+    # --- ДОБАВЛЕНО ПО ТЗ ОТ НИКИ ---
     def delete_collection(self, collection_id: int) -> None:
         with self._lock:
             with self.conn:
@@ -266,7 +267,7 @@ class Database:
             self.conn.close()
 
 # ============================================================
-# 4. РЕПОЗИТОРИЙ 
+# 4. РЕПОЗИТОРИЙ (АДАПТЕР)
 # ============================================================
 
 class SQLiteRepository:
