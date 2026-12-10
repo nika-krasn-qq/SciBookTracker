@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMainWindow, QMessageBox, QPushButton, QSpinBox, QTabWidget, QTableWidget,
+    QMainWindow, QMessageBox, QPushButton, QSlider, QTabWidget, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
 from qasync import asyncSlot
@@ -22,12 +22,38 @@ ROOT = Path(__file__).resolve().parent
 DB_FILE = ROOT / "scibook.db"
 CATALOG_FILE = ROOT / "data" / "catalog_ru.csv"
 
+STYLE = """
+QMainWindow, QDialog, QWidget { background: #1e2228; color: #e6e8eb; font-size: 13px; }
+QLabel { background: transparent; }
+QTabWidget::pane { border: 1px solid #343a42; background: #262b32; }
+QTabBar::tab { background: #2c323a; color: #c5cad1; padding: 10px 18px; margin-right: 3px; }
+QTabBar::tab:selected { background: #262b32; color: white; border-bottom: 2px solid #8f98a3; }
+QLineEdit, QComboBox, QTextEdit, QListWidget {
+    background: #1a1e24; color: #e6e8eb; border: 1px solid #3a414b; padding: 7px; border-radius: 4px;
+}
+QSlider::groove:horizontal { height: 6px; background: #3a414b; border-radius: 3px; }
+QSlider::handle:horizontal { background: #d0d4d8; width: 14px; margin: -5px 0; border-radius: 7px; }
+QComboBox QAbstractItemView { background: #262b32; color: #e6e8eb; selection-background-color: #3d5a80; }
+QPushButton { background: #3a4450; color: white; border: 0; border-radius: 4px; padding: 8px 13px; }
+QPushButton:hover { background: #4a5664; }
+QPushButton#add { background: #2f7d4a; }
+QPushButton#add:hover { background: #276640; }
+QPushButton#delete { background: #a94444; }
+QPushButton#delete:hover { background: #8d3535; }
+QTableWidget {
+    background: #262b32; color: #e6e8eb; border: 1px solid #343a42; gridline-color: #323840;
+    selection-background-color: #3d5a80; selection-color: white;
+}
+QHeaderView::section { background: #2a3038; color: #d0d4d8; padding: 8px; border: 0; font-weight: bold; }
+"""
+
 
 class BookDialog(QDialog):
     """Окно добавления и изменения книги."""
 
     def __init__(self, parent=None, book=None):
         super().__init__(parent)
+        self.setStyleSheet(STYLE)
         if book is None:
             self.setWindowTitle("Новая книга")
         else:
@@ -65,7 +91,10 @@ class BookDialog(QDialog):
         if year_text == "":
             year = None
         else:
-            year = int(year_text)
+            try:
+                year = int(year_text)
+            except ValueError:
+                raise ValueError("Год должен быть числом")
             if year < 1000 or year > 2100:
                 raise ValueError("Проверьте год издания")
         return title, author, discipline, year
@@ -74,6 +103,7 @@ class BookDialog(QDialog):
 class CollectionDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setStyleSheet(STYLE)
         self.setWindowTitle("Новая коллекция")
         self.name_edit = QLineEdit()
         self.description_edit = QTextEdit()
@@ -90,15 +120,19 @@ class MainWindow(QMainWindow):
     def __init__(self, db):
         super().__init__()
         self.db = db
+        self.search_number = 0
         self.setWindowTitle("SciBookTracker")
+        self.setStyleSheet(STYLE)
         self.resize(1100, 700)
 
         root = QWidget()
         layout = QVBoxLayout(root)
         title = QLabel("SciBookTracker")
-        title.setStyleSheet("font-size: 22px; font-weight: bold;")
+        title.setStyleSheet("font-size: 22px; font-weight: bold; background: transparent;")
+        subtitle = QLabel("Каталог учебной и научной литературы")
+        subtitle.setStyleSheet("color: #9aa3ad; background: transparent;")
         layout.addWidget(title)
-        layout.addWidget(QLabel("Каталог учебной и научной литературы"))
+        layout.addWidget(subtitle)
 
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
@@ -121,13 +155,13 @@ class MainWindow(QMainWindow):
         self.status_filter_box = QComboBox()
         self.status_filter_box.addItem("Все статусы")
         self.status_filter_box.addItems(STATUSES)
-        find_button = QPushButton("Найти")
-        find_button.clicked.connect(self.load_books)
-        self.search_edit.returnPressed.connect(self.load_books)
+        # Поиск запускается сразу, без отдельной кнопки.
+        self.search_edit.textChanged.connect(self.load_books)
+        self.discipline_box.currentTextChanged.connect(self.load_books)
+        self.status_filter_box.currentTextChanged.connect(self.load_books)
         filters.addWidget(self.search_edit, 3)
         filters.addWidget(self.discipline_box, 1)
         filters.addWidget(self.status_filter_box, 1)
-        filters.addWidget(find_button)
         layout.addLayout(filters)
 
         self.book_table = QTableWidget(0, 7)
@@ -145,8 +179,10 @@ class MainWindow(QMainWindow):
 
         buttons = QHBoxLayout()
         add_button = QPushButton("Добавить")
+        add_button.setObjectName("add")
         edit_button = QPushButton("Изменить")
         delete_button = QPushButton("Удалить")
+        delete_button.setObjectName("delete")
         notes_button = QPushButton("Открыть заметки")
         add_button.clicked.connect(self.add_book)
         edit_button.clicked.connect(self.edit_book)
@@ -158,11 +194,15 @@ class MainWindow(QMainWindow):
         buttons.addWidget(notes_button)
         buttons.addStretch()
         buttons.addWidget(QLabel("Прогресс:"))
-        self.progress_box = QSpinBox()
+        self.progress_box = QSlider(Qt.Horizontal)
         self.progress_box.setRange(0, 100)
-        self.progress_box.setSuffix("%")
+        self.progress_box.setFixedWidth(160)
+        self.progress_label = QLabel("0%")
+        self.progress_box.valueChanged.connect(self.update_progress_label)
         buttons.addWidget(self.progress_box)
+        buttons.addWidget(self.progress_label)
         progress_button = QPushButton("Сохранить прогресс")
+        progress_button.setObjectName("add")
         progress_button.clicked.connect(self.save_progress)
         buttons.addWidget(progress_button)
         self.status_box = QComboBox()
@@ -191,9 +231,13 @@ class MainWindow(QMainWindow):
 
         buttons = QHBoxLayout()
         add_button = QPushButton("Создать коллекцию")
+        add_button.setObjectName("add")
         delete_button = QPushButton("Удалить коллекцию")
+        delete_button.setObjectName("delete")
         put_button = QPushButton("Добавить выбранную книгу")
+        put_button.setObjectName("add")
         remove_button = QPushButton("Убрать книгу из коллекции")
+        remove_button.setObjectName("delete")
         add_button.clicked.connect(self.add_collection)
         delete_button.clicked.connect(self.delete_collection)
         put_button.clicked.connect(self.add_book_to_collection)
@@ -204,6 +248,7 @@ class MainWindow(QMainWindow):
         buttons.addWidget(remove_button)
         layout.addLayout(buttons)
         hint = QLabel("Сначала выберите книгу на вкладке «Библиотека», затем коллекцию здесь.")
+        hint.setStyleSheet("color: #9aa3ad; background: transparent;")
         layout.addWidget(hint)
         self.tabs.addTab(page, "Коллекции")
 
@@ -217,7 +262,9 @@ class MainWindow(QMainWindow):
         self.note_edit.setPlaceholderText("Текст заметки")
         self.note_edit.setMaximumHeight(100)
         add_button = QPushButton("Добавить заметку")
+        add_button.setObjectName("add")
         delete_button = QPushButton("Удалить заметку")
+        delete_button.setObjectName("delete")
         add_button.clicked.connect(self.add_note)
         delete_button.clicked.connect(self.delete_note)
         layout.addWidget(QLabel("Книга:"))
@@ -289,6 +336,9 @@ class MainWindow(QMainWindow):
             for col, value in enumerate(values):
                 table.setItem(row, col, QTableWidgetItem(value))
 
+    def update_progress_label(self, value):
+        self.progress_label.setText(str(value) + "%")
+
     def on_book_selected(self):
         row = self.book_table.currentRow()
         if row < 0:
@@ -298,7 +348,9 @@ class MainWindow(QMainWindow):
         if status_item is None or progress_item is None:
             return
         self.status_box.setCurrentText(status_item.text())
-        self.progress_box.setValue(int(progress_item.text().replace("%", "")))
+        progress = int(progress_item.text().replace("%", ""))
+        self.progress_box.setValue(progress)
+        self.progress_label.setText(str(progress) + "%")
 
     async def refresh_all(self):
         await self.load_disciplines()
@@ -322,6 +374,9 @@ class MainWindow(QMainWindow):
 
     @asyncSlot()
     async def load_books(self):
+        # Если человек уже ввёл следующую букву, старый ответ не показываем.
+        self.search_number = self.search_number + 1
+        number = self.search_number
         try:
             selected_id = self.selected_book_id()
             books = await run_db(
@@ -330,6 +385,8 @@ class MainWindow(QMainWindow):
                 self.chosen_discipline(),
                 self.chosen_status_filter(),
             )
+            if number != self.search_number:
+                return
             self.book_table.blockSignals(True)
             self.fill_book_table(self.book_table, books, True)
             self.book_table.blockSignals(False)
@@ -342,13 +399,15 @@ class MainWindow(QMainWindow):
                 row = row + 1
             if selected_row >= 0:
                 self.book_table.selectRow(selected_row)
+                self.on_book_selected()
             else:
                 self.book_table.clearSelection()
 
             await self.fill_notes_books()
         except Exception as error:
             self.book_table.blockSignals(False)
-            self.show_error(error)
+            if number == self.search_number:
+                self.show_error(error)
 
     async def fill_notes_books(self):
         current_id = self.notes_book_box.currentData()
