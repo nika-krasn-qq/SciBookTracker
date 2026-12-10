@@ -1,3 +1,4 @@
+import csv
 import sqlite3
 import threading
 from dataclasses import dataclass, field
@@ -86,7 +87,27 @@ CREATE INDEX IF NOT EXISTS idx_bc_collection    ON book_collection(collection_id
 """
 
 # ============================================================
-# 3. СЛОЙ БАЗЫ ДАННЫХ (Класс Database)
+# 3. ПОИСК (раньше это была часть Яромира)
+# ============================================================
+
+def prepare_text(value):
+    """Приводит строку к одному виду: без лишних пробелов, ё как е, нижний регистр."""
+    if value is None:
+        return ""
+    text = str(value).lower().replace("ё", "е")
+    return " ".join(text.split())
+
+
+def text_has_all_words(value, query):
+    """Проверяет, что каждое слово запроса встречается в строке."""
+    for word in query.split():
+        if word not in value:
+            return False
+    return True
+
+
+# ============================================================
+# 4. СЛОЙ БАЗЫ ДАННЫХ (Класс Database)
 # ============================================================
 
 class Database:
@@ -180,6 +201,102 @@ class Database:
             collections=colls,
         )
 
+    def search_books(self, text="", discipline="", status=""):
+        """Ищет книги по названию, автору и дисциплине и оставляет нужный статус."""
+        query = prepare_text(text)
+        discipline_query = prepare_text(discipline)
+        found = []
+        for book in self.get_books():
+            full_text = prepare_text(book.title + " " + book.author + " " + book.discipline)
+            if query and not text_has_all_words(full_text, query):
+                continue
+            if discipline_query and prepare_text(book.discipline) != discipline_query:
+                continue
+            if status and book.status != status:
+                continue
+            found.append(book)
+
+        def title_key(book):
+            return prepare_text(book.title)
+
+        found.sort(key=title_key)
+        return found
+
+    def discipline_names(self):
+        names = []
+        for book in self.get_books():
+            if book.discipline and book.discipline not in names:
+                names.append(book.discipline)
+        names.sort()
+        return names
+
+    def set_progress(self, book_id, progress):
+        """Сохраняет процент и сам ставит статус: 0, промежуточный или 100."""
+        book = self.get_book(book_id)
+        if book is None:
+            raise ValueError("Книга не найдена")
+        progress = int(progress)
+        if progress < 0 or progress > 100:
+            raise ValueError("Прогресс должен быть от 0 до 100")
+        if progress == 0:
+            book.status = "не начата"
+        elif progress == 100:
+            book.status = "изучена"
+        else:
+            book.status = "в процессе"
+        book.progress = progress
+        self.update_book(book)
+        return book
+
+    def set_status(self, book_id, status):
+        """Меняет статус. Процент при этом становится 0, 100 или остаётся промежуточным."""
+        self._validate_status(status)
+        book = self.get_book(book_id)
+        if book is None:
+            raise ValueError("Книга не найдена")
+        if status == "не начата":
+            progress = 0
+        elif status == "изучена":
+            progress = 100
+        elif book.progress == 0 or book.progress == 100:
+            progress = 1
+        else:
+            progress = book.progress
+        return self.set_progress(book_id, progress)
+
+    def books_in_collection(self, collection_id):
+        result = []
+        for book in self.get_books():
+            if collection_id in book.collections:
+                result.append(book)
+        return result
+
+    def put_book_in_collection(self, book_id, collection_id, include):
+        book = self.get_book(book_id)
+        if book is None:
+            raise ValueError("Книга не найдена")
+        if include and collection_id not in book.collections:
+            book.collections.append(collection_id)
+        if (not include) and collection_id in book.collections:
+            book.collections.remove(collection_id)
+        self.update_book(book)
+
+    def import_catalog(self, csv_path):
+        """Один раз заполняет пустую базу книгами из CSV."""
+        if self.get_books():
+            return
+        with open(csv_path, encoding="utf-8-sig", newline="") as file:
+            reader = csv.DictReader(file)
+            for row in reader:
+                title = (row.get("title") or "").strip()
+                if title == "":
+                    continue
+                self.add_book(Book(
+                    title=title,
+                    author=(row.get("author") or "").strip(),
+                    discipline=(row.get("discipline") or "").strip(),
+                ))
+
     # ==================== КОЛЛЕКЦИИ ====================
     def add_collection(self, name: str, description: str = "") -> int:
         if not name.strip():
@@ -267,36 +384,7 @@ class Database:
             self.conn.close()
 
 # ============================================================
-# 4. РЕПОЗИТОРИЙ (АДАПТЕР)
-# ============================================================
-
-class SQLiteRepository:
-    def __init__(self, path: str):
-        self.db = Database(str(path))
-
-    def initialize(self, csv_path: str):
-        pass
-
-    def list_books(self) -> list[Book]:
-        return self.db.get_books()
-
-    def get_book(self, book_id: int) -> Book:
-        b = self.db.get_book(book_id)
-        if not b:
-            raise KeyError(f"Книга {book_id} не найдена")
-        return b
-
-    def update_reading(self, book_id: int, status: str, progress: int) -> None:
-        b = self.db.get_book(book_id)
-        if not b:
-            raise KeyError(f"Книга {book_id} не найдена")
-        b.status = status
-        b.progress = progress
-        self.db.update_book(b)
-
-
-# ============================================================
-# 5. ТЕСТИРОВАНИЕ 
+# 5. ТЕСТИРОВАНИЕ
 # ============================================================
 
 if __name__ == "__main__":
